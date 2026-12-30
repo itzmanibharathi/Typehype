@@ -78,6 +78,8 @@ class LoginRequest(BaseModel):
 
 class QueryRequest(BaseModel):
     question: str
+    document_id: Optional[str] = None
+    source: Optional[str] = None
 
 
 class DeleteRequest(BaseModel):
@@ -152,14 +154,16 @@ def query_with_openrouter(context: List[str], question: str) -> str:
 
 @app.post("/query")
 async def query(req: QueryRequest, user=Depends(get_current_user)):
+    user_id = user["user_id"]
     collection_name = user.get("vector_collection")
-    if not collection_name:
-        raise HTTPException(400, "No vector collection for user")
 
     results = await search_relevant_chunks(
         req.question,
         collection_name=collection_name,
-        top_k=10  # Increased to 10 chunks
+        top_k=10,  # Increased to 10 chunks
+        user_id=user_id,
+        document_id=req.document_id,
+        source=req.source,
     )
 
     context = [r.get("text", "") for r in results]
@@ -253,9 +257,7 @@ async def embed(
     user=Depends(get_current_user),
 ):
     user_id = user["user_id"]
-    collection_name = user.get("vector_collection")
-    if not collection_name:
-        raise HTTPException(400, "No vector collection for user")
+    collection_name = user.get("vector_collection") or f"rag_{user.get('username', user_id)}"
     filename = file.filename
     tmp_path = None
 
@@ -272,13 +274,27 @@ async def embed(
         if not text.strip():
             raise HTTPException(400, "No text extracted from file")
 
+        existing_doc = documents.find_one({"user_id": user_id, "filename": filename})
+        document_id = (
+            existing_doc.get("document_id") or str(existing_doc["_id"])
+            if existing_doc
+            else str(uuid.uuid4())
+        )
+
         chunks = chunk_text(text)
-        chunk_count = await embed_and_store(chunks, filename, collection_name)
+        chunk_count = await embed_and_store(
+            chunks,
+            filename,
+            collection_name=collection_name,
+            user_id=user_id,
+            document_id=document_id,
+        )
 
         documents.update_one(
             {"user_id": user_id, "filename": filename},
             {
                 "$set": {
+                    "document_id": document_id,
                     "chunks_stored": chunk_count,
                     "uploaded_at": datetime.utcnow(),
                 }
@@ -290,6 +306,7 @@ async def embed(
             "message": "Success!",
             "chunks_stored": chunk_count,
             "filename": filename,
+            "document_id": document_id,
         }
 
     finally:
@@ -299,11 +316,13 @@ async def embed(
 async def delete(req: DeleteRequest, user=Depends(get_current_user)):
     user_id = user["user_id"]
     collection_name = user.get("vector_collection")
-    if not collection_name:
-        raise HTTPException(400, "No vector collection for user")
     filename = req.filename
 
-    await delete_user_document(collection_name, filename)
+    await delete_user_document(
+        collection_name=collection_name,
+        filename=filename,
+        user_id=user_id,
+    )
     documents.delete_one({"user_id": user_id, "filename": filename})
 
     return {"message": f"{filename} deleted successfully"}
@@ -316,6 +335,7 @@ async def my_docs(user=Depends(get_current_user)):
     return {
         "documents": [
             {
+                "document_id": d.get("document_id") or str(d["_id"]),
                 "filename": d["filename"],
                 "chunks_stored": d.get("chunks_stored", 0),
                 "uploaded_at": d["uploaded_at"].isoformat(),
@@ -327,10 +347,10 @@ async def my_docs(user=Depends(get_current_user)):
 
 @app.get("/collection-stats")
 async def collection_stats(user=Depends(get_current_user)):
-    collection_name = user.get("vector_collection")
-    if not collection_name:
-        raise HTTPException(400, "No vector collection for user")
-    return get_collection_stats(collection_name)
+    return get_collection_stats(
+        collection_name=user.get("vector_collection"),
+        user_id=user["user_id"],
+    )
 
 
 # ================== RUN ==================
