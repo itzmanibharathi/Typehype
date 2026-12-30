@@ -18,3 +18,4 @@ db = client["rag_system"]
 
 users = db["users"]
 documents = db["documents"]  # Tracks uploaded files per user
+vector_chunks = db["vector_chunks"]  # Stores chunk text, metadata, and 1024-dim embeddings
